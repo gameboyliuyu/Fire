@@ -243,12 +243,18 @@ class FireInputController: IMKInputController, InputContext  {
         // 经过实测发现，即使向后超过当前文本框的文本长度，也不会报错，所以此处不再进行过界的判断
         if expectPos < 0 { return }
         let range = NSMakeRange(expectPos, 0)
-        if let attributes = attrs as? [NSAttributedString.Key: Any] {
-            let text = NSAttributedString(string: " ", attributes: attributes)
-            client.setMarkedText(text, selectionRange: selectionRange(), replacementRange: range)
-            DispatchQueue.main.async {
-                client.setMarkedText("", selectionRange: self.selectionRange(), replacementRange: range)
-            }
+        // 成对符号上屏后把光标移回符号中间：插入临时空格再删除，两步的 selectionRange
+        // 必须显式声明为 expectPos。此前两个缺陷都会导致光标留在括号外：
+        //   1. attrs 为 nil（commit 后无 marked text 时 mark(forStyle:) 可能返回 nil）
+        //      → if let 不成立 → 整个移动被跳过；
+        //   2. selectionRange() 恒返回 (0, origin.count)，clean() 后为 (0,0)，
+        //      遵循 selectionRange 的应用（备忘录/TextEdit 等）会把光标放到错误位置。
+        // 修复：attrs 取不到也继续移动（降级为无属性空格）；selectionRange 显式传 expectPos。
+        let attributes = (attrs as? [NSAttributedString.Key: Any]) ?? [:]
+        let space = NSAttributedString(string: " ", attributes: attributes)
+        client.setMarkedText(space, selectionRange: range, replacementRange: range)
+        DispatchQueue.main.async {
+            client.setMarkedText("", selectionRange: range, replacementRange: range)
         }
     }
 
