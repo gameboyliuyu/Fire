@@ -7,6 +7,7 @@ final class MockEngineDictManager: EngineDictManager {
     var knownTexts: Set<String> = []
     var blockedTexts: Set<String> = []
     var addedUserTexts: [(origin: String, text: String)] = []
+    var deletedUserTexts: [String] = []
     var setFirstCalls: [(origin: String, candidate: Candidate)] = []
     var blockedCandidates: [Candidate] = []
 
@@ -37,6 +38,10 @@ final class MockEngineDictManager: EngineDictManager {
 
     func addUserText(origin: String, text: String) {
         addedUserTexts.append((origin, text))
+    }
+
+    func deleteUserText(_ text: String) {
+        deletedUserTexts.append(text)
     }
 
     func hasText(_ text: String) -> Bool {
