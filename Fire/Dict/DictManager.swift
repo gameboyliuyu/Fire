@@ -108,6 +108,11 @@ class DictManager: EngineDictManager {
         NotificationQueue.default.enqueue(Notification(name: DictManager.userDictUpdated), postingStyle: .whenIdle)
     }
 
+    func deleteUserText(_ text: String) {
+        writer.deleteUserText(text)
+        NotificationQueue.default.enqueue(Notification(name: DictManager.userDictUpdated), postingStyle: .whenIdle)
+    }
+
     /// 查询文本的五笔编码：单字返回全码，多字按词组规则合成
     func queryWubiCode(_ text: String) -> String? {
         reader.queryWubiCode(text)
