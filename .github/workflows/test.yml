@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   build-test:
-    runs-on: macos-14
+    runs-on: macos-15
 
     env:
       # 暂时关闭 CI 签名。恢复请改回:
