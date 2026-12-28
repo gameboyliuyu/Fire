@@ -8,7 +8,6 @@
 
 import Foundation
 import Defaults
-import KeychainSwift
 import NanoID
 
 struct DateCount: Hashable {
@@ -178,7 +177,8 @@ class Statistics {
     private var database: OpaquePointer?
     // insertStatement 作为成员变量缓存，避免每次候选上屏都 prepare/finalize
     private var insertStatement: OpaquePointer?
-    private let keychain = KeychainSwift(keyPrefix: Bundle.main.bundleIdentifier ?? "com.qwertyyb.inputmethod.Fire")
+    // 本地统计库加密密钥保存在 Application Support/.dbkey（权限 600），
+    // 不再使用钥匙串：云构建是 ad-hoc 签名，每次编译 CDHash 变化都会触发系统钥匙串授权弹窗。
 
     deinit {
         // 释放 SQLite 资源，防止进程退出时泄漏
@@ -254,7 +254,13 @@ class Statistics {
         )
 
         FireLog.statistics.info("init DB, database path in \(dirPath, privacy: .public)")
-        guard let key = resolveDbKey() else { return }
+        let keyPath = dirPath + "/.dbkey"
+        let isNewKey = !FileManager.default.fileExists(atPath: keyPath)
+        guard let key = resolveDbKey(keyPath) else { return }
+        if isNewKey {
+            // 旧 statistics.db 由钥匙串里的旧密钥加密，换密钥后无法打开；统计库仅本地使用，直接重建
+            try? FileManager.default.removeItem(atPath: dirPath + "/statistics.db")
+        }
         dbQueue.sync {
             if sqlite3_open_v2(
                 dirPath + "/statistics.db",
@@ -271,23 +277,24 @@ class Statistics {
         }
     }
 
-    /// 读取或创建统计库加密密钥。
-    /// `KeychainSwift.get` 在「不存在」和「读取失败」时都返回 nil，
-    /// 只有确认是 `errSecItemNotFound` 时才生成新钥匙，避免覆盖已有密钥。
-    private func resolveDbKey() -> String? {
-        if let key = keychain.get("dbkey") {
+    /// 读取或创建统计库加密密钥（本地文件，权限 600）。
+    /// 不再访问钥匙串，避免 ad-hoc 签名每次变更 CDHash 触发授权弹窗。
+    private func resolveDbKey(_ keyPath: String) -> String? {
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: keyPath)),
+           let key = String(data: data, encoding: .utf8), !key.isEmpty {
             return key
         }
-        if keychain.lastResultCode != errSecItemNotFound {
-            FireLog.statistics.error("read dbkey failed: \(self.keychain.lastResultCode, privacy: .public)")
-            return nil
-        }
         let key = ID(alphabet: .urlSafe, size: 16).generate()
-        // 首次解锁后即可读，避免登录窗口阶段读失败后误写新钥匙
-        if !keychain.set(key, forKey: "dbkey", withAccess: .accessibleAfterFirstUnlock) {
-            FireLog.statistics.error("write dbkey failed: \(self.keychain.lastResultCode, privacy: .public)")
+        do {
+            try key.write(toFile: keyPath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o600],
+                ofItemAtPath: keyPath
+            )
+            return key
+        } catch {
+            FireLog.statistics.error("write dbkey file failed: \(error.localizedDescription, privacy: .public)")
             return nil
         }
-        return key
     }
 }
