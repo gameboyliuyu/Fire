@@ -132,6 +132,14 @@ final class DictWriter {
         }
     }
 
+    /// 仅删除用户词，不写入 blocked_words（撤销自动收录：第一次撤销不屏蔽）
+    func deleteUserText(_ text: String) {
+        let sql = "delete from wb_py_dict where text = ? and type = 'user'"
+        sqliteQuery(database, sql, bind: { stmt in
+            sqlite3_bind_text(stmt, 1, text, -1, SQLITE_TRANSIENT)
+        }) { _ in }
+    }
+
     // 删除策略改为"屏蔽"而非直接删除，防止重建索引后被删除的词典词重新出现
     // 用户词：删除 type='user' 记录清除排序调整，再插入 blocked 屏蔽原词典词
     // 词典词：直接插入 blocked 屏蔽
