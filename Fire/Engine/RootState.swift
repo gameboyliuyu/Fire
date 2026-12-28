@@ -98,20 +98,22 @@ class RootState: InputState {
 
     func commitCandidate(_ context: inout any InputContext, _ candidate: Candidate, reason: CandidateCommitReason = .keyEvent) {
         store.recentCommittedTexts.append(candidate.text)
-        frequencyLearning(candidate.text, &context)
+        // 只统计用户主动从候选栏选中的词，不统计满 4 码唯一候选自动上屏
+        if reason == .keyEvent {
+            frequencyLearning(candidate.text, &context)
+        }
         context.commit(candidate.text)
         updateCandidates(&context, origin: "", page: 1, selectedIndex: 0)
     }
 
-    // MARK: - 词频学习（同意点选入库）
+    // MARK: - 词频学习（跨重启计数 + 跨天自动入库 + 可撤销）
 
-    /// 候选词被选中的次数（会话内），key 为候选文本
-    private var wordPickCounts: [String: Int] = [:]
-    /// 当前等待用户同意入库的词（满阈值后提示，按 control+option+= 同意）
+    /// 跨重启的选中计数（独立 SQLite，不受主词库重建影响）
+    private let wordPickStore = WordPickStore.shared
+    /// 当前等待用户同意入库的词（满 3 次提示，按 control+option+= 同意）
     private var pendingFavoriteText: String?
     /// 用户已忽略或已入库的词，不再重复提示
     private var handledFavoriteTexts: Set<String> = []
-    private static let wordPickCountsLimit = 500
 
     /// 纯中文（含扩展A区）判断
     private static func isPureChinese(_ text: String) -> Bool {
@@ -124,30 +126,35 @@ class RootState: InputState {
         return true
     }
 
-    /// 词频学习：只统计"从候选栏选中上屏"的词，满阈值且非用户词时提示用户同意入库。
+    /// 词频学习：只统计「从候选栏主动选中」的纯中文新词，计数落盘、跨天复现才自动入库。
     /// 绝不从打字流水猜词组 —— 中文无词边界，猜词必然产生垃圾词。
     private func frequencyLearning(_ text: String, _ context: inout any InputContext) {
         guard config.enableFrequencyLearning,
               store.inputMode == .zhhans else { return }
-        // 上一个待确认词没按快捷键、又选了别的词 → 视为忽略，不再提示它
+        // 上一个待确认词没按快捷键、又选了别的词 → 视为忽略
         if let pending = pendingFavoriteText, pending != text {
             handledFavoriteTexts.insert(pending)
             pendingFavoriteText = nil
         }
         guard Self.isPureChinese(text),
+              (2...6).contains(text.count),
               !dict.hasText(text),
               !dict.isBlocked(text),
-              !handledFavoriteTexts.contains(text) else { return }
+              !handledFavoriteTexts.contains(text),
+              let code = dict.queryWubiCode(text) else { return }
 
-        if wordPickCounts.count > Self.wordPickCountsLimit {
-            wordPickCounts = wordPickCounts.filter { $0.value > 0 }
-        }
-        let count = (wordPickCounts[text] ?? 0) + 1
-        wordPickCounts[text] = count
-
-        if count >= config.frequencyThreshold, pendingFavoriteText == nil {
+        switch wordPickStore.recordPick(text) {
+        case .prompt(let count):
             pendingFavoriteText = text
             context.showMessage("词【\(text)】已选 \(count) 次，按 ⌃⌥= 存入个人词库")
+        case .autoAdd:
+            dict.addUserText(origin: code, text: text)
+            wordPickStore.markUserAdded(text)
+            wordPickStore.lastAutoAddedText = text
+            pendingFavoriteText = nil
+            context.showMessage("已自动收录【\(text)】，按 ⌃⌥- 撤销")
+        case .none:
+            break
         }
     }
 
@@ -160,13 +167,37 @@ class RootState: InputState {
 
         if let code = dict.queryWubiCode(pending) {
             dict.addUserText(origin: code, text: pending)
+            wordPickStore.markUserAdded(pending)
             context.showMessage("已存入个人词库【\(pending)】")
         } else {
             context.showMessage("词【\(pending)】无五笔编码，未存入")
         }
         handledFavoriteTexts.insert(pending)
-        wordPickCounts[pending] = 0
         pendingFavoriteText = nil
+        return true
+    }
+
+    /// 撤销自动收录：⌃⌥-
+    /// 第一次撤销仅删除用户词、不屏蔽（以后跨天复现仍可再入库）；
+    /// 第二次撤销才写入 blocked_words 永久屏蔽。
+    private func undoAutoAddHandler(_ event: KeyInput, context: inout any InputContext) -> Bool? {
+        guard config.enableFrequencyLearning,
+              event.keyCode == UInt16(kVK_ANSI_Minus),
+              event.modifiers == [.control, .option],
+              let text = wordPickStore.lastAutoAddedText else { return nil }
+
+        dict.deleteUserText(text)
+        let undoCount = wordPickStore.recordUndo(text)
+        wordPickStore.lastAutoAddedText = nil
+        if undoCount >= 2 {
+            dict.blockCandidate(Candidate(code: "", text: text, type: .user))
+            wordPickStore.clear(text)
+            handledFavoriteTexts.insert(text)
+            context.showMessage("已撤销【\(text)】并永久屏蔽")
+        } else {
+            // 第一次撤销不屏蔽：以后跨天复现仍可再次自动入库
+            context.showMessage("已撤销【\(text)】（再次撤销将永久屏蔽）")
+        }
         return true
     }
 
@@ -550,6 +581,7 @@ class RootState: InputState {
             subStateHandler,
             
             acceptFavoriteHandler,
+            undoAutoAddHandler,
             enterTempEnHandler,
             enterDeleteCandidateHandler,
             enterQuickCombineHandler,
