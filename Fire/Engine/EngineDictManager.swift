@@ -22,6 +22,9 @@ protocol EngineDictManager {
     // 添加用户词
     func addUserText(origin: String, text: String)
 
+    // 仅删除用户词，不写入屏蔽词表（撤销自动收录用）
+    func deleteUserText(_ text: String)
+
     // 查询是否已存在同文本用户词（自动造词去重用）
     func isUserWord(_ text: String) -> Bool
 
@@ -33,4 +36,5 @@ protocol EngineDictManager {
 extension EngineDictManager {
     func isUserWord(_ text: String) -> Bool { false }
     func hasText(_ text: String) -> Bool { false }
+    func deleteUserText(_ text: String) {}
 }
